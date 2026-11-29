@@ -12,7 +12,9 @@
 #
 # Every service in the list is attempted even if an earlier one fails, so one
 # bad service never leaves the others in the wrong state. Any failures are then
-# reported together and fail the host.
+# reported together and fail the host. An unreachable host counts as a failure
+# here (instead of dropping the host from the play), so the caller's `always`
+# section still runs and can restart services once the host is back.
 - name: "Set application services to '{{ app_state }}'"
   ansible.builtin.service:
     name: "{{ item }}"
@@ -22,15 +24,27 @@
     label: "{{ item }} -> {{ app_state }}"
   register: app_service_result
   ignore_errors: true
+  ignore_unreachable: true
 
 - name: "Fail if any application service did not reach '{{ app_state }}'"
   ansible.builtin.fail:
     msg: >-
       These services could not be set to '{{ app_state }}':
-      {{ app_service_failures | join(', ') }}
+      {{ app_service_failures | join(', ') }}.
+      {{ 'Once the host is healthy, re-run with -e reboot_app_start_only=true'
+         ~ ' to start the services without rebooting.'
+         if app_state == 'started' else '' }}
   vars:
     app_service_failures: >-
-      {{ app_service_result.results | default([])
-         | selectattr('failed', 'defined') | selectattr('failed')
-         | map(attribute='item') | list }}
+      {{ ((app_service_result.results | default([])
+           | selectattr('failed', 'defined') | selectattr('failed')
+           | map(attribute='item') | list)
+         + (app_service_result.results | default([])
+           | selectattr('unreachable', 'defined') | selectattr('unreachable')
+           | map(attribute='item') | list)
+         + ((app_services | list)
+            if (app_service_result.unreachable | default(false)
+                and app_service_result.results is not defined)
+            else []))
+         | unique }}
   when: app_service_failures | length > 0

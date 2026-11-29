@@ -174,7 +174,7 @@ multi-NIC hosts.
 | `reboot_Application.yml` | Application-aware reboot workflow (see below). |
 | `reboot_Application-v2.yml` | Rolling-reboot variant. |
 | `manage_app_services.yml` | Single parameterized task list (`include_tasks`) taking `app_services` (a service-name list) and `app_state` (`started`/`stopped`). It attempts every service even if one fails, then fails the host listing the services that did not reach the state. |
-| `scripts/reboot_application.sh` | Wrapper that runs `reboot_Application.yml` under a controller-side `flock` lock so two runs cannot overlap. |
+| `scripts/reboot_application.sh` | Wrapper that runs `reboot_Application.yml` under a `flock` on a fixed lock file in the checkout (`.reboot_application.lock`, gitignored) so two runs cannot overlap. The lock file is opened for append and refused if it is a symlink. |
 
 #### Reboot orchestration
 
@@ -192,20 +192,28 @@ Two complementary approaches to rebooting application hosts are provided:
     down at any moment, so the other tier keeps running while one reboots.
     `max_fail_percentage: 0` halts the rollout at the first failed host.
   - **Failure recovery:** stop + reboot sit in a `block` whose `always`
-    section starts the services again. If a stop fails, the reboot is
-    skipped, the already-stopped services are started again, and the host is
-    still marked failed (halting the rollout).
+    section waits for the host (`wait_for_connection`) and starts the
+    services again. If a stop fails, the reboot is skipped, the
+    already-stopped services are started again, and the host is still marked
+    failed (halting the rollout). Ansible skips `always` for *unreachable*
+    hosts, so the stop and reboot steps use `ignore_unreachable` and turn an
+    unreachable result into an ordinary failure.
+  - **Interrupted runs:** if the controller is killed, or the host drops
+    during the start step, services can stay stopped. Re-run with
+    `-e reboot_app_start_only=true` to skip stop + reboot and only start the
+    services on every application host.
   - **No overlapping runs:** run it via `scripts/reboot_application.sh`, which
-    holds a `flock` on the controller for the whole run. This only guards
-    runs started through the script on the same controller.
+    holds a `flock` on a fixed lock file in the checkout for the whole run.
+    This only guards runs started through the script from this checkout.
 
 ```mermaid
 flowchart TD
     A["Play: hosts frontend:backend,<br/>serial 1, max_fail_percentage 0"] --> B["host_app_services =<br/>frontend_services and/or backend_services"]
     B --> C["block: manage_app_services.yml<br/>(stopped)"]
     C -- ok --> E[reboot module]
-    C -- failed --> G
-    E --> G["always: manage_app_services.yml<br/>(started)"]
+    C -- "failed / unreachable" --> W
+    E --> W["always: wait_for_connection"]
+    W --> G["manage_app_services.yml<br/>(started)"]
     G --> H{host failed?}
     H -- no --> I[next host]
     H -- yes --> J[halt rollout]

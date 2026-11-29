@@ -137,8 +137,8 @@ orchestrate application-aware reboots.
 | `inventories/hosts/hosts` | Static inventory grouping the hosts into `instance_group`, `tower`, `workernodes`, and the role groups `frontend` (`deploy_env1`) and `backend` (`deploy_env2`), with per-host private keys. |
 | `towerinstall.yml` | Installs EPEL and Ansible, downloads the Ansible Tower setup tarball, unpacks it under `/opt`, and runs the installer. |
 | `test_connection.yml` | Pings the `instance_group` hosts to confirm connectivity. |
-| `reboot_Application.yml` | Reboot orchestration keyed on inventory group membership (`frontend` / `backend`): stop → reboot → start, one host at a time (`serial: 1`), halting on the first failure and always restarting services if a stop or the reboot fails. |
-| `scripts/reboot_application.sh` | Runs `reboot_Application.yml` under a controller-side `flock` lock so two runs cannot overlap. |
+| `reboot_Application.yml` | Reboot orchestration keyed on inventory group membership (`frontend` / `backend`): stop → reboot → start, one host at a time (`serial: 1`), halting on the first failure and always restarting services if a stop or the reboot fails or the host becomes unreachable. `-e reboot_app_start_only=true` only starts the services (recovery after an interrupted run). |
+| `scripts/reboot_application.sh` | Runs `reboot_Application.yml` under a `flock` on a fixed lock file in the checkout so two runs cannot overlap. |
 | `reboot_Application-v2.yml` | Alternative rolling reboot (`serial: 1`) that reboots hosts one at a time and health-checks each before continuing. |
 | `manage_app_services.yml` | Single parameterized task list (`include_tasks` with `app_services` + `app_state` vars) that sets the given services to `started`/`stopped`. It attempts every service before reporting failures, so one bad service doesn't leave the rest in the wrong state. |
 
@@ -159,6 +159,10 @@ ansible-playbook -i inventories/hosts/hosts test_connection.yml
 # actually stop/start apps; otherwise those steps are no-ops). The wrapper
 # holds a lock so two runs can't overlap; extra args go to ansible-playbook:
 scripts/reboot_application.sh
+
+# If a run was interrupted and left services stopped, start them without
+# rebooting:
+scripts/reboot_application.sh -e reboot_app_start_only=true
 ```
 
 ## Getting started
