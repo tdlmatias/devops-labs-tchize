@@ -17,6 +17,18 @@ Individual projects may additionally maintain their own history in their READMEs
   `frontend_services` / `backend_services` variables (empty by default, so
   stop/start steps are no-ops until populated). The playbook now passes
   `ansible-playbook --syntax-check` and runs end to end against the lab VMs.
+- **Ansible / Vagrant lab:** `scripts/reboot_application.sh`, a wrapper that
+  runs the reboot workflow under a controller-side `flock` lock so two runs
+  cannot overlap and reboot a host twice.
+
+### Changed
+- **Ansible / Vagrant lab:** `reboot_Application.yml` now targets only the
+  `frontend` / `backend` groups and reboots one host at a time (`serial: 1`),
+  halting at the first failed host (`max_fail_percentage: 0`). Stop + reboot
+  run in a `block` whose `always` section restarts the services, so a failed
+  stop no longer leaves services down. `manage_app_services.yml` now attempts
+  every service before failing and names the ones that did not reach the
+  requested state.
 
 ### Fixed
 - **Ansible / Vagrant lab:** align `inventories/hosts/hosts` with the

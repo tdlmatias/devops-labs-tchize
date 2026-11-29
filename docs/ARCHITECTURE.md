@@ -173,32 +173,42 @@ multi-NIC hosts.
 | `test_connection.yml` | Connectivity smoke test using `ansible.builtin.ping` against `instance_group`. |
 | `reboot_Application.yml` | Application-aware reboot workflow (see below). |
 | `reboot_Application-v2.yml` | Rolling-reboot variant. |
-| `manage_app_services.yml` | Single parameterized task list (`include_tasks`) taking `app_services` (a service-name list) and `app_state` (`started`/`stopped`); reused for both frontend and backend by passing the relevant `*_services` list. |
+| `manage_app_services.yml` | Single parameterized task list (`include_tasks`) taking `app_services` (a service-name list) and `app_state` (`started`/`stopped`). It attempts every service even if one fails, then fails the host listing the services that did not reach the state. |
+| `scripts/reboot_application.sh` | Wrapper that runs `reboot_Application.yml` under a controller-side `flock` lock so two runs cannot overlap. |
 
 #### Reboot orchestration
 
 Two complementary approaches to rebooting application hosts are provided:
 
 - **`reboot_Application.yml`** classifies hosts by **inventory group
-  membership** (`'frontend' in group_names` / `'backend' in group_names`)
-  rather than deriving a role at runtime. It stops the relevant application,
-  reboots via `ansible.builtin.reboot`, and starts it again. All four
-  stop/start steps `include_tasks: manage_app_services.yml`, passing
-  `app_services` (`frontend_services` or `backend_services`) and `app_state`
-  (`stopped`/`started`) as vars — one parameterized task file instead of four
-  near-identical ones. Both service lists default to empty, so the stop/start
-  steps are no-ops until populated with real service names.
+  membership** (it targets `frontend:backend`, and builds each host's service
+  list from `frontend_services` / `backend_services` according to
+  `group_names`) rather than deriving a role at runtime. It stops the host's
+  application services, reboots via `ansible.builtin.reboot`, and starts them
+  again, using `include_tasks: manage_app_services.yml` with `app_services`
+  and `app_state` (`stopped`/`started`). Both service lists default to empty,
+  so the stop/start steps are no-ops until populated with real service names.
+  - **One host at a time:** `serial: 1` means only one application host is
+    down at any moment, so the other tier keeps running while one reboots.
+    `max_fail_percentage: 0` halts the rollout at the first failed host.
+  - **Failure recovery:** stop + reboot sit in a `block` whose `always`
+    section starts the services again. If a stop fails, the reboot is
+    skipped, the already-stopped services are started again, and the host is
+    still marked failed (halting the rollout).
+  - **No overlapping runs:** run it via `scripts/reboot_application.sh`, which
+    holds a `flock` on the controller for the whole run. This only guards
+    runs started through the script on the same controller.
 
 ```mermaid
 flowchart TD
-    A[Play: hosts all, become] --> B{in group_names?}
-    B -- frontend --> C["manage_app_services.yml<br/>(frontend_services, stopped)"]
-    B -- backend --> D["manage_app_services.yml<br/>(backend_services, stopped)"]
-    C --> E[reboot module]
-    D --> E
-    E --> F{in group_names?}
-    F -- frontend --> G["manage_app_services.yml<br/>(frontend_services, started)"]
-    F -- backend --> H["manage_app_services.yml<br/>(backend_services, started)"]
+    A["Play: hosts frontend:backend,<br/>serial 1, max_fail_percentage 0"] --> B["host_app_services =<br/>frontend_services and/or backend_services"]
+    B --> C["block: manage_app_services.yml<br/>(stopped)"]
+    C -- ok --> E[reboot module]
+    C -- failed --> G
+    E --> G["always: manage_app_services.yml<br/>(started)"]
+    G --> H{host failed?}
+    H -- no --> I[next host]
+    H -- yes --> J[halt rollout]
 ```
 
 - **`reboot_Application-v2.yml`** takes a fleet-availability angle: `serial: 1`
@@ -211,11 +221,14 @@ flowchart TD
 
 This is a **learning lab**, not a hardened deployment:
 
-- The reboot workflow is wired up end to end: the `stop_*` / `start_*` task
-  files exist and the `frontend` / `backend` inventory groups are defined, so
-  `reboot_Application.yml` runs against the lab VMs. The service lists it acts
+- The reboot workflow is wired up end to end: the stop/start logic lives in
+  `manage_app_services.yml` and the `frontend` / `backend` inventory groups
+  are defined, so `reboot_Application.yml` runs against the lab VMs. The service lists it acts
   on default to empty, so populate `frontend_services` / `backend_services`
   before it will actually stop and start applications.
+- The lab has one host per tier, so while a host reboots its whole tier is
+  down; only the *other* tier stays up. Add more hosts per group for real
+  zero-downtime rolling reboots.
 - There is no CI for the lab; it is validated manually (`ansible-playbook
   --syntax-check`, `ansible-inventory --graph`, and YAML/INI/shell/Ruby syntax)
   rather than by an automated suite.

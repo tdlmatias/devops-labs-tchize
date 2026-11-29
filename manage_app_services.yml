@@ -5,10 +5,14 @@
 #   app_services : list of service names to manage (may be empty -> no-op)
 #   app_state    : desired service state, e.g. "started" or "stopped"
 #
-# Included by reboot_Application.yml for both the frontend and backend groups,
-# replacing the previous per-role stop/start task files. The service lists
+# Included by reboot_Application.yml for every application host, with the
+# host's frontend and/or backend services passed in. The service lists
 # (frontend_services / backend_services) default to empty in group_vars, so
 # this is a harmless no-op until they are populated with real service names.
+#
+# Every service in the list is attempted even if an earlier one fails, so one
+# bad service never leaves the others in the wrong state. Any failures are then
+# reported together and fail the host.
 - name: "Set application services to '{{ app_state }}'"
   ansible.builtin.service:
     name: "{{ item }}"
@@ -16,3 +20,17 @@
   loop: "{{ app_services }}"
   loop_control:
     label: "{{ item }} -> {{ app_state }}"
+  register: app_service_result
+  ignore_errors: true
+
+- name: "Fail if any application service did not reach '{{ app_state }}'"
+  ansible.builtin.fail:
+    msg: >-
+      These services could not be set to '{{ app_state }}':
+      {{ app_service_failures | join(', ') }}
+  vars:
+    app_service_failures: >-
+      {{ app_service_result.results | default([])
+         | selectattr('failed', 'defined') | selectattr('failed')
+         | map(attribute='item') | list }}
+  when: app_service_failures | length > 0

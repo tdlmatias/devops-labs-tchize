@@ -65,6 +65,7 @@ devops-labs-tchize/
 │   # Ansible / Vagrant lab (currently at the repository root)
 ├── Vagrantfile                   #   ↳ 3 CentOS 8 VMs (tower + 2 deploy envs)
 ├── scripts/updateCentos.sh       #   ↳ VM bootstrap provisioner
+├── scripts/reboot_application.sh #   ↳ locked wrapper for the reboot workflow
 ├── group_vars/all.yml            #   ↳ shared Ansible variables
 ├── inventories/hosts/hosts       #   ↳ static inventory
 ├── towerinstall.yml              #   ↳ playbook: install Ansible Tower
@@ -136,9 +137,10 @@ orchestrate application-aware reboots.
 | `inventories/hosts/hosts` | Static inventory grouping the hosts into `instance_group`, `tower`, `workernodes`, and the role groups `frontend` (`deploy_env1`) and `backend` (`deploy_env2`), with per-host private keys. |
 | `towerinstall.yml` | Installs EPEL and Ansible, downloads the Ansible Tower setup tarball, unpacks it under `/opt`, and runs the installer. |
 | `test_connection.yml` | Pings the `instance_group` hosts to confirm connectivity. |
-| `reboot_Application.yml` | Reboot orchestration keyed on inventory group membership (`frontend` / `backend`): stop → reboot → start, via the parameterized task file below. |
+| `reboot_Application.yml` | Reboot orchestration keyed on inventory group membership (`frontend` / `backend`): stop → reboot → start, one host at a time (`serial: 1`), halting on the first failure and always restarting services if a stop or the reboot fails. |
+| `scripts/reboot_application.sh` | Runs `reboot_Application.yml` under a controller-side `flock` lock so two runs cannot overlap. |
 | `reboot_Application-v2.yml` | Alternative rolling reboot (`serial: 1`) that reboots hosts one at a time and health-checks each before continuing. |
-| `manage_app_services.yml` | Single parameterized task list (`include_tasks` with `app_services` + `app_state` vars) that sets the given services to `started`/`stopped`; used for both frontend and backend, with the relevant `*_services` list passed in. |
+| `manage_app_services.yml` | Single parameterized task list (`include_tasks` with `app_services` + `app_state` vars) that sets the given services to `started`/`stopped`. It attempts every service before reporting failures, so one bad service doesn't leave the rest in the wrong state. |
 
 > 🧪 **Experimental learning lab.** The playbooks and task files are wired up
 > end to end — `reboot_Application.yml` stops, reboots, and restarts each host
@@ -154,8 +156,9 @@ vagrant up                          # bring up the three CentOS 8 VMs
 ansible-playbook -i inventories/hosts/hosts test_connection.yml
 
 # Reboot workflow (populate frontend_services / backend_services first to
-# actually stop/start apps; otherwise those steps are no-ops):
-ansible-playbook -i inventories/hosts/hosts reboot_Application.yml
+# actually stop/start apps; otherwise those steps are no-ops). The wrapper
+# holds a lock so two runs can't overlap; extra args go to ansible-playbook:
+scripts/reboot_application.sh
 ```
 
 ## Getting started
