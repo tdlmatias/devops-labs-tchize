@@ -20,3 +20,5 @@ rad.json
 *.flf
 #Test results file
 TestResults.xml
+# Lock file used by scripts/reboot_application.sh
+.reboot_application.lock

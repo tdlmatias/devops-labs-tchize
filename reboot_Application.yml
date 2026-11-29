@@ -8,38 +8,70 @@
 #
 # For each host we stop the relevant application, reboot the server, and then
 # start the application again.
+#
+# Availability: the play only targets the frontend/backend groups and runs
+# with `serial: 1`, so exactly one host is stopped and rebooted at a time and
+# every other application host keeps serving. `max_fail_percentage: 0` halts
+# the rollout as soon as a host fails, instead of moving on and taking down the
+# next host too.
+#
+# Failure handling: the stop + reboot steps run in a block whose `always`
+# section waits for the host to be reachable and starts the services again. If
+# stopping a service fails, the reboot is skipped and every service that was
+# already stopped is started again; the host is still reported as failed so the
+# rollout halts. Ansible skips `always` for a host that becomes *unreachable*,
+# so the stop and reboot steps use `ignore_unreachable` and turn an unreachable
+# result into an ordinary failure, which `always` does handle.
+#
+# Recovery: if the controller itself is killed mid-run, nothing in the play can
+# run afterwards. Re-run with `-e reboot_app_start_only=true` to skip the stop
+# and reboot steps and only start the services on every application host.
+#
+# Concurrency: two overlapping runs against the same hosts would reboot them
+# twice. Run this playbook through scripts/reboot_application.sh, which holds
+# a controller-side lock for the whole run.
 - name: Reboot application servers
-  hosts: all
+  hosts: frontend:backend
   become: true
+  serial: 1
+  max_fail_percentage: 0
+  vars:
+    # Services this host runs, from the role groups it belongs to. Stopped in
+    # this order and started in the same order, matching the previous
+    # frontend-then-backend sequence.
+    host_app_services: >-
+      {{ ((frontend_services if 'frontend' in group_names else [])
+          + (backend_services if 'backend' in group_names else []))
+         | unique }}
+    reboot_app_start_only: false
   tasks:
-    - name: Stop frontend application
-      ansible.builtin.include_tasks: manage_app_services.yml
-      vars:
-        app_services: "{{ frontend_services }}"
-        app_state: stopped
-      when: "'frontend' in group_names"
+    - name: Stop applications and reboot, always restarting the applications
+      block:
+        - name: Stop application services
+          ansible.builtin.include_tasks: manage_app_services.yml
+          vars:
+            app_services: "{{ host_app_services }}"
+            app_state: stopped
+          when: not (reboot_app_start_only | bool)
 
-    - name: Stop backend application
-      ansible.builtin.include_tasks: manage_app_services.yml
-      vars:
-        app_services: "{{ backend_services }}"
-        app_state: stopped
-      when: "'backend' in group_names"
+        - name: Reboot server after applications were stopped
+          ansible.builtin.reboot:
+          register: reboot_app_result
+          ignore_unreachable: true
+          when: not (reboot_app_start_only | bool)
 
-    - name: Reboot server after applications were stopped
-      ansible.builtin.reboot:
-      when: "'frontend' in group_names or 'backend' in group_names"
+        - name: Fail if the host was unreachable for the reboot
+          ansible.builtin.fail:
+            msg: "Host was unreachable during the reboot step: {{ reboot_app_result.msg | default('') }}"
+          when: reboot_app_result.unreachable | default(false)
 
-    - name: Start frontend application
-      ansible.builtin.include_tasks: manage_app_services.yml
-      vars:
-        app_services: "{{ frontend_services }}"
-        app_state: started
-      when: "'frontend' in group_names"
+      always:
+        - name: Wait for the host to be reachable before starting services
+          ansible.builtin.wait_for_connection:
+            timeout: 600
 
-    - name: Start backend application
-      ansible.builtin.include_tasks: manage_app_services.yml
-      vars:
-        app_services: "{{ backend_services }}"
-        app_state: started
-      when: "'backend' in group_names"
+        - name: Start application services
+          ansible.builtin.include_tasks: manage_app_services.yml
+          vars:
+            app_services: "{{ host_app_services }}"
+            app_state: started
